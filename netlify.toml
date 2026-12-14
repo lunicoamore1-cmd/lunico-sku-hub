@@ -1,0 +1,19 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/public-skus"
+  to = "/.netlify/functions/public-skus"
+  status = 200
+
+[[redirects]]
+  from = "/api/import-sku"
+  to = "/.netlify/functions/import-sku"
+  status = 200
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -1,0 +1,673 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Gem, Plus, Search, Upload, Save, Trash2, Sparkles,
+  FileSpreadsheet, ShoppingBag, Bot, Coins, Wand2, Lock, CheckCircle2
+} from 'lucide-react';
+import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { INITIAL_RATES, INITIAL_SKUS } from './data/seedSkus';
+
+const PASSCODE = import.meta.env.VITE_APP_PASSCODE || '';
+
+function calcVariantMetrics(v, rates) {
+  const stones = v.stones || [];
+  let totalQty = 0;
+  let totalCts = 0;
+  let diamondVal = 0;
+  const sizeParts = [];
+  stones.forEach((s) => {
+    const q = Number(s.qty) || 0;
+    const c = Number(s.caratEach) || 0;
+    const p = Number(s.pricePerCt) || 0;
+    totalQty += q;
+    totalCts += q * c;
+    diamondVal += q * c * p;
+    if (q > 0 && c > 0) sizeParts.push(stones.length === 1 ? `${c}` : `${q}-${c.toFixed(2)}`);
+  });
+  const baseFee = diamondVal + (Number(v.setting_fee) || 0) + (Number(v.craft_fee) || 0);
+  const mc925 = (Number(v.w925) || 0) * rates.rate925;
+  const mc14k = (Number(v.w14k) || 0) * rates.rate14k;
+  const mc18k = (Number(v.w18k) || 0) * rates.rate18k;
+  return {
+    sizeStr: sizeParts.join('/') || '-',
+    totalQty,
+    totalCts: Number(totalCts.toFixed(2)),
+    diamondVal: Math.round(diamondVal),
+    mc925, mc14k, mc18k,
+    tc925: baseFee + mc925,
+    tc14k: baseFee + mc14k,
+    tc18k: baseFee + mc18k
+  };
+}
+
+function buildSpecTemplate(sku, v, rates) {
+  const m = calcVariantMetrics(v, rates);
+  const stones = v.stones || [];
+  const singleLine = stones.length === 1
+    ? `每顆約 ${Number(stones[0].caratEach).toFixed(2)} ct`
+    : stones.map((s) => `${s.role || '鑽石'} ${s.qty} 顆每顆約 ${Number(s.caratEach).toFixed(2)} ct`).join('；');
+  const metalLabel = sku.type === 'Ring' ? '戒環材質 Metal' : sku.type === 'Necklace' ? '鏈身材質 Metal' : '材質 Metal';
+  return `${sku.sku_code}
+【產品詳細規格 Specifications】
+- 寶石類型 ： 培育鑽石 (Lab-Grown Diamonds)
+- 選用高規格級別（D–E色 / VS2–VVS2淨度）實驗室培育鑽石（主鑽如高於80份附 IGI 證書）
+- 切割形狀 Cut： ${v.cut || '圓形明亮式切割 (Round Brilliant Cut)'}
+- 鑲嵌工藝 Setting： ${v.setting_style || '經典爪鑲工藝'}
+- 單顆鑽石重量 Single Carat： ${singleLine}
+- 鑽石總重 Total Weight： 約 ${m.totalCts.toFixed(2)} ctw (共 ${m.totalQty} 顆)
+- ${metalLabel}： 可選 925純銀 / 14K金 / 18K金 (925 Sterling Silver / 14K / 18K Solid Gold)
+- 隨附服務 Care & Package： 12個月免費電鍍保養服務乙次及終生產品專業清潔服務`;
+}
+
+function csvEscape(val) {
+  const str = String(val ?? '');
+  return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export default function App() {
+  const [unlocked, setUnlocked] = useState(!PASSCODE);
+  const [passInput, setPassInput] = useState('');
+  const [rates, setRates] = useState(INITIAL_RATES);
+  const [skus, setSkus] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [varIdx, setVarIdx] = useState(0);
+  const [tab, setTab] = useState('editor');
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('ALL');
+  const [onshelfFilter, setOnshelfFilter] = useState('ALL');
+  const [toast, setToast] = useState('');
+  const [showGeminiModal, setShowGeminiModal] = useState(false);
+  const [geminiJsonText, setGeminiJsonText] = useState('');
+  const [onshelfOnlyGrok, setOnshelfOnlyGrok] = useState(true);
+
+  const notify = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 2500);
+  };
+
+  useEffect(() => {
+    async function load() {
+      if (isSupabaseConfigured && supabase) {
+        const { data: rData } = await supabase.from('metal_rates').select('*').eq('id', 1).maybeSingle();
+        if (rData) setRates({ rate925: Number(rData.rate_925), rate14k: Number(rData.rate_14k), rate18k: Number(rData.rate_18k) });
+
+        const { data: sData } = await supabase
+          .from('skus')
+          .select('*, sku_variants(*)')
+          .order('sku_code');
+        if (sData && sData.length > 0) {
+          setSkus(sData);
+          setSelectedId(sData[0].id);
+          return;
+        }
+      }
+      const localSeed = INITIAL_SKUS.map((s, idx) => ({
+        id: `local-${idx}`,
+        sku_code: s.skuCode,
+        onshelf: s.onshelf,
+        type: s.type,
+        ad_number: s.adNumber,
+        photo_filename: s.photoFilename,
+        photo_url: s.photoUrl,
+        name_zh: s.nameZh,
+        description: s.description,
+        remarks: s.remarks,
+        sku_variants: s.variants.map((v, vi) => ({ ...v, id: `local-v-${idx}-${vi}` }))
+      }));
+      setSkus(localSeed);
+      setSelectedId(localSeed[0]?.id || null);
+    }
+    load();
+  }, []);
+
+  const filteredSkus = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return skus.filter((s) => {
+      if (typeFilter !== 'ALL' && s.type !== typeFilter) return false;
+      if (onshelfFilter !== 'ALL' && s.onshelf !== onshelfFilter) return false;
+      if (!q) return true;
+      return (
+        s.sku_code.toLowerCase().includes(q) ||
+        s.name_zh.toLowerCase().includes(q) ||
+        (s.ad_number || '').toLowerCase().includes(q)
+      );
+    });
+  }, [skus, search, typeFilter, onshelfFilter]);
+
+  const currentSku = useMemo(() => skus.find((s) => s.id === selectedId) || skus[0], [skus, selectedId]);
+  const currentVar = currentSku?.sku_variants?.[varIdx] || currentSku?.sku_variants?.[0];
+
+  if (!unlocked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[#FAF8F5]">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (passInput === PASSCODE) setUnlocked(true);
+            else notify('密碼不正確');
+          }}
+          className="bg-white rounded-2xl border border-stone-200 p-6 max-w-xs w-full shadow-sm space-y-4 text-center"
+        >
+          <div className="w-11 h-11 rounded-xl gold-gradient text-white flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-base font-bold">Lunico Amore SKU Hub</h1>
+            <p className="text-xs text-stone-500 mt-1">請輸入後台存取密碼</p>
+          </div>
+          <input
+            type="password"
+            value={passInput}
+            onChange={(e) => setPassInput(e.target.value)}
+            placeholder="Passcode"
+            className="w-full border border-stone-200 rounded-xl px-3 py-2 text-sm text-center focus:outline-none focus:border-amber-700"
+          />
+          <button type="submit" className="w-full py-2 rounded-xl bg-stone-900 text-white text-xs font-medium hover:bg-stone-800">
+            進入系統
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const updateCurrentSku = (patch) => {
+    setSkus((prev) => prev.map((s) => (s.id === currentSku.id ? { ...s, ...patch } : s)));
+  };
+
+  const updateCurrentVar = (patch) => {
+    setSkus((prev) =>
+      prev.map((s) => {
+        if (s.id !== currentSku.id) return s;
+        const nextVars = s.sku_variants.map((v, i) => (i === varIdx ? { ...v, ...patch } : v));
+        return { ...s, sku_variants: nextVars };
+      })
+    );
+  };
+
+  const saveCurrentSkuToDb = async () => {
+    if (!currentSku) return;
+    if (isSupabaseConfigured && supabase) {
+      const { data: savedSku, error } = await supabase
+        .from('skus')
+        .upsert({
+          sku_code: currentSku.sku_code,
+          onshelf: currentSku.onshelf,
+          type: currentSku.type,
+          ad_number: currentSku.ad_number || '',
+          photo_filename: currentSku.photo_filename || '',
+          photo_url: currentSku.photo_url || '',
+          name_zh: currentSku.name_zh,
+          description: currentSku.description || '',
+          remarks: currentSku.remarks || '',
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'sku_code' })
+        .select()
+        .single();
+      if (error) {
+        notify('儲存失敗: ' + error.message);
+        return;
+      }
+      await supabase.from('sku_variants').delete().eq('sku_id', savedSku.id);
+      const varPayload = currentSku.sku_variants.map((v, i) => ({
+        sku_id: savedSku.id,
+        variant_label: v.variant_label,
+        cut: v.cut || '',
+        setting_style: v.setting_style || '',
+        stones: v.stones || [],
+        setting_fee: Number(v.setting_fee) || 0,
+        craft_fee: Number(v.craft_fee) || 0,
+        w925: Number(v.w925) || 0,
+        w14k: Number(v.w14k) || 0,
+        w18k: Number(v.w18k) || 0,
+        sell925: Number(v.sell925) || 0,
+        sell14k: Number(v.sell14k) || 0,
+        sell18k: Number(v.sell18k) || 0,
+        specification: v.specification || '',
+        sort_order: i
+      }));
+      await supabase.from('sku_variants').insert(varPayload);
+    }
+    notify(`已儲存 ${currentSku.sku_code}`);
+  };
+
+  const saveRatesToDb = async () => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.from('metal_rates').upsert({
+        id: 1,
+        rate_925: rates.rate925,
+        rate_14k: rates.rate14k,
+        rate_18k: rates.rate18k,
+        updated_at: new Date().toISOString()
+      });
+    }
+    notify('已更新今日金價');
+  };
+
+  const handleNewSku = () => {
+    const code = `LGR-${1001 + skus.length}`;
+    const newItem = {
+      id: `new-${Date.now()}`,
+      sku_code: code,
+      onshelf: 'N',
+      type: 'Ring',
+      ad_number: '',
+      photo_filename: `${code}-1.jpg`,
+      photo_url: '',
+      name_zh: '「新品名稱」培育鑽石戒指',
+      description: '',
+      remarks: '',
+      sku_variants: [{
+        id: `nv-${Date.now()}`,
+        variant_label: '1.00ct',
+        cut: '圓形明亮式切割 (Round Brilliant Cut)',
+        setting_style: '經典四爪鑲嵌',
+        stones: [{ role: '主鑽', qty: 1, caratEach: 1.0, pricePerCt: 686 }],
+        setting_fee: 80, craft_fee: 250,
+        w925: 2.0, w14k: 2.5, w18k: 3.0,
+        sell925: 0, sell14k: 0, sell18k: 0,
+        specification: ''
+      }]
+    };
+    setSkus((prev) => [newItem, ...prev]);
+    setSelectedId(newItem.id);
+    setVarIdx(0);
+    notify(`已建立 ${code}`);
+  };
+
+  const handleGeminiImport = () => {
+    try {
+      const p = JSON.parse(geminiJsonText.trim());
+      if (!p.skuCode || !p.nameZh) throw new Error('必須包含 skuCode 與 nameZh');
+      const newItem = {
+        id: `gem-${Date.now()}`,
+        sku_code: p.skuCode,
+        onshelf: p.onshelf || 'N',
+        type: p.type || 'Ring',
+        ad_number: '',
+        photo_filename: p.photoFilename || `${p.skuCode}-1.jpg`,
+        photo_url: p.photoUrl || '',
+        name_zh: p.nameZh,
+        description: p.description || '',
+        remarks: '從 Gemini (@lunico-amore-sku) 匯入',
+        sku_variants: [{
+          id: `gv-${Date.now()}`,
+          variant_label: p.variantLabel || '1.00ct',
+          cut: p.cut || '圓形明亮式切割 (Round Brilliant Cut)',
+          setting_style: p.settingStyle || '',
+          stones: [{ role: '主鑽', qty: 1, caratEach: 1.0, pricePerCt: 686 }],
+          setting_fee: 80, craft_fee: 250,
+          w925: 2.0, w14k: 2.5, w18k: 3.0,
+          sell925: 0, sell14k: 0, sell18k: 0,
+          specification: p.specification || ''
+        }]
+      };
+      setSkus((prev) => [newItem, ...prev]);
+      setSelectedId(newItem.id);
+      setVarIdx(0);
+      setShowGeminiModal(false);
+      setGeminiJsonText('');
+      notify(`已匯入 ${p.skuCode}（記得按儲存變更）`);
+    } catch (e) {
+      notify('JSON 格式錯誤: ' + e.message);
+    }
+  };
+
+  const grokPayload = useMemo(() => ({
+    brand: 'Lunico Amore',
+    website: 'https://lunicoamore.net',
+    currency: 'HKD',
+    count: skus.filter((s) => !onshelfOnlyGrok || s.onshelf === 'Y').length,
+    skus: skus
+      .filter((s) => !onshelfOnlyGrok || s.onshelf === 'Y')
+      .map((s) => ({
+        sku: s.sku_code,
+        onshelf: s.onshelf,
+        type: s.type,
+        photo_filename: s.photo_filename,
+        photo_url: s.photo_url || null,
+        name_zh: s.name_zh,
+        description: s.description,
+        variants: (s.sku_variants || []).map((v) => ({
+          variant_label: v.variant_label,
+          cut: v.cut,
+          setting_style: v.setting_style,
+          total_carats: calcVariantMetrics(v, rates).totalCts,
+          specification: v.specification || buildSpecTemplate(s, v, rates),
+          selling_prices_hkd: {
+            silver_925: Number(v.sell925) || 0,
+            gold_14k: Number(v.sell14k) || 0,
+            gold_18k: Number(v.sell18k) || 0
+          }
+        }))
+      }))
+  }), [skus, onshelfOnlyGrok, rates]);
+
+  const metrics = currentVar ? calcVariantMetrics(currentVar, rates) : null;
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <header className="bg-white border-b border-stone-200 sticky top-0 z-30">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl gold-gradient flex items-center justify-center text-white shadow-sm">
+              <Gem className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-bold tracking-tight">Lunico Amore SKU Master Hub</h1>
+              <p className="text-xs text-stone-500">
+                {isSupabaseConfigured ? 'Supabase 已連線' : '本地示範模式（未設定 Supabase Env）'}
+              </p>
+            </div>
+          </div>
+
+          <nav className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+            <button onClick={() => setTab('editor')} className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium ${tab === 'editor' ? 'bg-white shadow-sm' : 'text-stone-600'}`}>Catalog &amp; Editor</button>
+            <button onClick={() => setTab('export')} className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium ${tab === 'export' ? 'bg-white shadow-sm' : 'text-stone-600'}`}>Export &amp; Grok Feed</button>
+          </nav>
+
+          <div className="flex items-center gap-2">
+            <button onClick={() => setShowGeminiModal(true)} className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-xs font-medium text-amber-900 flex items-center gap-1">
+              <Sparkles className="w-3.5 h-3.5 text-amber-700" /> Import Gemini
+            </button>
+            <button onClick={handleNewSku} className="px-3.5 py-1.5 rounded-lg gold-gradient text-white text-xs sm:text-sm font-medium flex items-center gap-1">
+              <Plus className="w-4 h-4" /> New SKU
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-stone-50 border-t border-stone-200/80">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-semibold text-stone-700 flex items-center gap-1"><Coins className="w-3.5 h-3.5 text-amber-700" /> 今日金價 (HKD/g):</span>
+              <label className="flex items-center gap-1.5 bg-white border border-stone-200 rounded-md px-2 py-1">
+                <span className="text-stone-500">925</span>
+                <input type="number" step="0.01" value={rates.rate925} onChange={(e) => setRates({ ...rates, rate925: Number(e.target.value) || 0 })} className="w-16 font-semibold text-right focus:outline-none" />
+              </label>
+              <label className="flex items-center gap-1.5 bg-white border border-stone-200 rounded-md px-2 py-1">
+                <span className="text-stone-500">14K</span>
+                <input type="number" step="0.01" value={rates.rate14k} onChange={(e) => setRates({ ...rates, rate14k: Number(e.target.value) || 0 })} className="w-16 font-semibold text-right focus:outline-none" />
+              </label>
+              <label className="flex items-center gap-1.5 bg-white border border-stone-200 rounded-md px-2 py-1">
+                <span className="text-stone-500">18K</span>
+                <input type="number" step="0.01" value={rates.rate18k} onChange={(e) => setRates({ ...rates, rate18k: Number(e.target.value) || 0 })} className="w-16 font-semibold text-right focus:outline-none" />
+              </label>
+              <button onClick={saveRatesToDb} className="px-2.5 py-1 rounded-md bg-stone-800 text-white font-medium">儲存金價</button>
+            </div>
+            <span className="text-stone-500">共 {skus.length} 個 SKU</span>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5">
+        {tab === 'editor' && currentSku && currentVar && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <aside className="lg:col-span-4 bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden flex flex-col lg:max-h-[calc(100vh-170px)]">
+              <div className="p-3.5 border-b border-stone-200 space-y-2.5 bg-stone-50/50">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2" />
+                  <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜尋 SKU、品名..." className="w-full pl-9 pr-3 py-1.5 text-sm bg-white border border-stone-200 rounded-lg focus:outline-none" />
+                </div>
+                <div className="flex gap-2">
+                  <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="flex-1 text-xs bg-white border border-stone-200 rounded-lg px-2 py-1.5">
+                    <option value="ALL">全部類別</option>
+                    <option value="Ring">Ring</option>
+                    <option value="Earring">Earring</option>
+                    <option value="Pendant">Pendant</option>
+                    <option value="Necklace">Necklace</option>
+                    <option value="Bracelet">Bracelet</option>
+                  </select>
+                  <select value={onshelfFilter} onChange={(e) => setOnshelfFilter(e.target.value)} className="text-xs bg-white border border-stone-200 rounded-lg px-2 py-1.5">
+                    <option value="ALL">全部狀態</option>
+                    <option value="Y">Onshelf (Y)</option>
+                    <option value="N">Draft (N)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="divide-y divide-stone-100 overflow-y-auto flex-1">
+                {filteredSkus.map((s) => (
+                  <button
+                    key={s.id}
+                    onClick={() => { setSelectedId(s.id); setVarIdx(0); }}
+                    className={`w-full text-left p-3 flex items-center gap-3 ${s.id === currentSku.id ? 'bg-amber-50/80 border-l-4 border-l-amber-700' : 'hover:bg-stone-50'}`}
+                  >
+                    {s.photo_url ? (
+                      <img src={s.photo_url} alt={s.sku_code} className="w-12 h-12 rounded-lg object-cover border border-stone-200 shrink-0" />
+                    ) : (
+                      <div className="w-12 h-12 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-amber-800/60 shrink-0"><Gem className="w-5 h-5" /></div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold">{s.sku_code}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${s.onshelf === 'Y' ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-stone-500'}`}>{s.onshelf === 'Y' ? '上架' : '草稿'}</span>
+                      </div>
+                      <p className="text-xs text-stone-700 truncate mt-0.5">{s.name_zh}</p>
+                      <div className="text-[11px] text-stone-400 mt-1 flex justify-between">
+                        <span>{s.type}</span>
+                        <span className="font-medium text-stone-600">14K ${Number(s.sku_variants?.[0]?.sell14k || 0).toLocaleString()}</span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </aside>
+
+            <div className="lg:col-span-8 space-y-5">
+              <div className="bg-white rounded-2xl border border-stone-200 shadow-sm p-5">
+                <div className="flex items-center justify-between pb-4 mb-4 border-b border-stone-100">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2.5 py-1 rounded-lg bg-stone-900 text-white text-xs font-bold">{currentSku.sku_code}</span>
+                    <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-50 text-emerald-700">Onshelf: {currentSku.onshelf}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={saveCurrentSkuToDb} className="px-4 py-1.5 rounded-lg bg-stone-900 text-white text-xs font-medium flex items-center gap-1.5">
+                      <Save className="w-3.5 h-3.5" /> 儲存變更
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+                  <div className="md:col-span-4 space-y-2.5">
+                    <div className="aspect-square rounded-xl border-2 border-dashed border-stone-200 bg-stone-50 overflow-hidden relative flex items-center justify-center">
+                      {currentSku.photo_url ? (
+                        <img src={currentSku.photo_url} alt={currentSku.sku_code} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="text-center p-4 text-stone-400">
+                          <Gem className="w-10 h-10 mx-auto mb-2 text-amber-700/50" />
+                          <p className="text-xs font-medium text-stone-600">{currentSku.photo_filename}</p>
+                        </div>
+                      )}
+                      <label className="absolute inset-x-2 bottom-2 bg-white/90 border border-stone-200 rounded-lg py-1.5 px-2 text-xs font-medium text-center cursor-pointer flex items-center justify-center gap-1">
+                        <Upload className="w-3.5 h-3.5" /> 上載相片
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (!f) return;
+                            const r = new FileReader();
+                            r.onload = (ev) => updateCurrentSku({ photo_url: ev.target.result, photo_filename: currentSku.photo_filename || f.name });
+                            r.readAsDataURL(f);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <input value={currentSku.photo_filename || ''} onChange={(e) => updateCurrentSku({ photo_filename: e.target.value })} placeholder="Photo Filename" className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" />
+                    <input value={currentSku.photo_url || ''} onChange={(e) => updateCurrentSku({ photo_url: e.target.value })} placeholder="Photo URL (https://...)" className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" />
+                  </div>
+
+                  <div className="md:col-span-8 space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <select value={currentSku.onshelf} onChange={(e) => updateCurrentSku({ onshelf: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5">
+                        <option value="Y">Y (上架中)</option>
+                        <option value="N">N (草稿)</option>
+                      </select>
+                      <select value={currentSku.type} onChange={(e) => updateCurrentSku({ type: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5">
+                        <option value="Ring">Ring</option>
+                        <option value="Earring">Earring</option>
+                        <option value="Pendant">Pendant</option>
+                        <option value="Necklace">Necklace</option>
+                        <option value="Bracelet">Bracelet</option>
+                      </select>
+                      <input value={currentSku.sku_code} onChange={(e) => updateCurrentSku({ sku_code: e.target.value })} className="text-xs font-semibold border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="LA SKU" />
+                      <input value={currentSku.ad_number || ''} onChange={(e) => updateCurrentSku({ ad_number: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="AD Number" />
+                    </div>
+                    <input value={currentSku.name_zh} onChange={(e) => updateCurrentSku({ name_zh: e.target.value })} className="w-full text-sm font-medium border border-stone-200 rounded-lg px-3 py-1.5" placeholder="中文品名" />
+                    <textarea rows={3} value={currentSku.description || ''} onChange={(e) => updateCurrentSku({ description: e.target.value })} className="w-full text-xs border border-stone-200 rounded-lg px-3 py-2" placeholder="商品描述" />
+                    <input value={currentSku.remarks || ''} onChange={(e) => updateCurrentSku({ remarks: e.target.value })} className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5 bg-stone-50" placeholder="Remarks" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-stone-200 shadow-sm p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-stone-100">
+                  <div className="flex flex-wrap gap-1.5">
+                    {currentSku.sku_variants.map((v, i) => (
+                      <button key={v.id || i} onClick={() => setVarIdx(i)} className={`px-3 py-1 rounded-lg text-xs font-medium ${i === varIdx ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-600'}`}>
+                        {v.variant_label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => {
+                      const next = [...currentSku.sku_variants, { ...currentVar, id: `v-${Date.now()}`, variant_label: '新卡數' }];
+                      updateCurrentSku({ sku_variants: next });
+                      setVarIdx(next.length - 1);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium"
+                  >
+                    + 新增變體
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input value={currentVar.variant_label} onChange={(e) => updateCurrentVar({ variant_label: e.target.value })} className="text-xs font-semibold border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="變體標籤" />
+                  <input value={currentVar.cut || ''} onChange={(e) => updateCurrentVar({ cut: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="切割形狀" />
+                  <input value={currentVar.setting_style || ''} onChange={(e) => updateCurrentVar({ setting_style: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="鑲嵌工藝" />
+                </div>
+
+                {metrics && (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {[
+                      { label: '925 純銀', wKey: 'w925', sKey: 'sell925', tc: Math.round(metrics.tc925) },
+                      { label: '14K 金', wKey: 'w14k', sKey: 'sell14k', tc: Math.round(metrics.tc14k) },
+                      { label: '18K 金', wKey: 'w18k', sKey: 'sell18k', tc: Math.round(metrics.tc18k) }
+                    ].map((m) => (
+                      <div key={m.label} className="rounded-xl border border-stone-200 p-3 space-y-2 bg-stone-50/40 text-xs">
+                        <div className="font-bold">{m.label}</div>
+                        <div className="flex justify-between items-center">
+                          <span className="text-stone-500">金重 (g)</span>
+                          <input type="number" step="0.01" value={currentVar[m.wKey]} onChange={(e) => updateCurrentVar({ [m.wKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right" />
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-stone-500">總成本</span>
+                          <span className="font-semibold">${m.tc.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between items-center pt-1 border-t border-stone-200">
+                          <span className="font-semibold">Selling ($)</span>
+                          <input type="number" step="10" value={currentVar[m.sKey]} onChange={(e) => updateCurrentVar({ [m.sKey]: Number(e.target.value) || 0 })} className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-right font-bold" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex justify-between items-center mb-1.5">
+                    <label className="text-xs font-bold">Specification (產品詳細規格)</label>
+                    <button onClick={() => updateCurrentVar({ specification: buildSpecTemplate(currentSku, currentVar, rates) })} className="px-2.5 py-1 rounded-lg bg-stone-100 text-xs font-medium flex items-center gap-1">
+                      <Wand2 className="w-3.5 h-3.5" /> 生成中英規格
+                    </button>
+                  </div>
+                  <textarea rows={6} value={currentVar.specification || buildSpecTemplate(currentSku, currentVar, rates)} onChange={(e) => updateCurrentVar({ specification: e.target.value })} className="w-full text-xs font-mono border border-stone-200 rounded-xl p-3" />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'export' && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white rounded-2xl border border-stone-200 p-5 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2"><ShoppingBag className="w-4 h-4 text-amber-700" /> Boutir (掌舖) 上架專用 CSV</h3>
+                <button
+                  onClick={() => {
+                    const rows = ['Handle_SKU,Variant_SKU,Product_Name_ZH,Category,Variant_Carat,Metal_Option,Price_HKD,Description,Specification,Photo_Filename'];
+                    skus.filter((s) => s.onshelf === 'Y').forEach((s) => {
+                      (s.sku_variants || []).forEach((v) => {
+                        const ctsCode = String(Math.round(calcVariantMetrics(v, rates).totalCts * 100)).padStart(3, '0');
+                        [['925', '925純銀', v.sell925], ['14', '14K金', v.sell14k], ['18', '18K金', v.sell18k]].forEach(([code, label, price]) => {
+                          if (!price) return;
+                          rows.push([s.sku_code, `${s.sku_code}-${ctsCode}-${code}`, s.name_zh, s.type, v.variant_label, label, price, s.description, v.specification || buildSpecTemplate(s, v, rates), s.photo_filename].map(csvEscape).join(','));
+                        });
+                      });
+                    });
+                    downloadFile('lunico_amore_boutir_import.csv', '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8;');
+                    notify('已下載 Boutir CSV');
+                  }}
+                  className="w-full py-2 rounded-xl gold-gradient text-white text-xs font-medium"
+                >
+                  下載 Boutir 上架 CSV
+                </button>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-stone-200 p-5 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2"><Bot className="w-4 h-4 text-indigo-600" /> Grok Bot 安全公開 JSON</h3>
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(JSON.stringify(grokPayload, null, 2));
+                    notify('已複製 Grok 安全 JSON');
+                  }}
+                  className="w-full py-2 rounded-xl bg-indigo-600 text-white text-xs font-medium"
+                >
+                  複製 Grok JSON
+                </button>
+              </div>
+            </div>
+            <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
+              <div className="px-5 py-3 border-b border-stone-200 flex justify-between items-center bg-stone-50">
+                <span className="text-xs font-bold">Grok Bot Feed 預覽 (/api/public-skus)</span>
+                <label className="text-xs flex items-center gap-1.5">
+                  <input type="checkbox" checked={onshelfOnlyGrok} onChange={(e) => setOnshelfOnlyGrok(e.target.checked)} /> 只輸出 Onshelf = Y
+                </label>
+              </div>
+              <pre className="p-4 text-xs font-mono bg-stone-950 text-emerald-300 overflow-x-auto max-h-[420px]">{JSON.stringify(grokPayload, null, 2)}</pre>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {showGeminiModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-3">
+            <h3 className="text-sm font-bold">匯入 Gemini 生成的 SKU (方案 A)</h3>
+            <textarea rows={7} value={geminiJsonText} onChange={(e) => setGeminiJsonText(e.target.value)} className="w-full text-xs font-mono border border-stone-200 rounded-xl p-3" placeholder='{"skuCode":"LGR-1009","type":"Ring","nameZh":"...","description":"...","photoUrl":"https://..."}' />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowGeminiModal(false)} className="px-3 py-1.5 rounded-lg border border-stone-200 text-xs">取消</button>
+              <button onClick={handleGeminiImport} className="px-4 py-1.5 rounded-lg gold-gradient text-white text-xs font-medium">匯入</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-stone-900 text-white text-xs px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <span>{toast}</span>
+        </div>
+      )}
+    </div>
+  );
+}
