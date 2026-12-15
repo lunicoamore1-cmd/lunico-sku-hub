@@ -8,6 +8,28 @@ import { INITIAL_RATES, INITIAL_SKUS } from './data/seedSkus';
 
 const PASSCODE = import.meta.env.VITE_APP_PASSCODE || '';
 
+const TYPE_META = {
+  Ring: { prefix: 'LGR', zh: '戒指' },
+  Earring: { prefix: 'LGE', zh: '耳環' },
+  Pendant: { prefix: 'LGP', zh: '吊墜' },
+  Necklace: { prefix: 'LGN', zh: '項鏈' },
+  Bracelet: { prefix: 'LGB', zh: '手鏈' }
+};
+
+function getNextSkuForType(type, skuList, excludeId = null) {
+  const prefix = (TYPE_META[type] || TYPE_META.Ring).prefix;
+  let maxNum = 1000;
+  skuList.forEach((item) => {
+    if (excludeId && item.id === excludeId) return;
+    const m = String(item.sku_code || '').match(new RegExp(`^${prefix}-(\d+)$`, 'i'));
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  });
+  return `${prefix}-${maxNum + 1}`;
+}
+
 function calcVariantMetrics(v, rates) {
   const stones = v.stones || [];
   let totalQty = 0;
@@ -23,7 +45,10 @@ function calcVariantMetrics(v, rates) {
     diamondVal += q * c * p;
     if (q > 0 && c > 0) sizeParts.push(stones.length === 1 ? `${c}` : `${q}-${c.toFixed(2)}`);
   });
-  const baseFee = diamondVal + (Number(v.setting_fee) || 0) + (Number(v.craft_fee) || 0);
+  const settingFee = Number(v.setting_fee) || 0;
+  const craftFee = Number(v.craft_fee) || 0;
+  const laborTotal = settingFee + craftFee;
+  const baseFee = diamondVal + laborTotal;
   const mc925 = (Number(v.w925) || 0) * rates.rate925;
   const mc14k = (Number(v.w14k) || 0) * rates.rate14k;
   const mc18k = (Number(v.w18k) || 0) * rates.rate18k;
@@ -32,6 +57,7 @@ function calcVariantMetrics(v, rates) {
     totalQty,
     totalCts: Number(totalCts.toFixed(2)),
     diamondVal: Math.round(diamondVal),
+    laborTotal,
     mc925, mc14k, mc18k,
     tc925: baseFee + mc925,
     tc14k: baseFee + mc14k,
@@ -43,8 +69,8 @@ function buildSpecTemplate(sku, v, rates) {
   const m = calcVariantMetrics(v, rates);
   const stones = v.stones || [];
   const singleLine = stones.length === 1
-    ? `每顆約 ${Number(stones[0].caratEach).toFixed(2)} ct`
-    : stones.map((s) => `${s.role || '鑽石'} ${s.qty} 顆每顆約 ${Number(s.caratEach).toFixed(2)} ct`).join('；');
+    ? `每顆約 ${Number(stones[0].caratEach || 0).toFixed(2)} ct`
+    : stones.map((s) => `${s.role || '鑽石'} ${s.qty} 顆每顆約 ${Number(s.caratEach || 0).toFixed(2)} ct`).join('；');
   const metalLabel = sku.type === 'Ring' ? '戒環材質 Metal' : sku.type === 'Necklace' ? '鏈身材質 Metal' : '材質 Metal';
   return `${sku.sku_code}
 【產品詳細規格 Specifications】
@@ -93,7 +119,7 @@ export default function App() {
 
   const notify = (msg) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 2500);
+    setTimeout(() => setToast(''), 3000);
   };
 
   useEffect(() => {
@@ -225,6 +251,56 @@ export default function App() {
     );
   };
 
+  const updateStoneRow = (stoneIdx, field, val) => {
+    const nextStones = (currentVar.stones || []).map((st, idx) =>
+      idx === stoneIdx ? { ...st, [field]: field === 'role' ? val : (Number(val) || 0) } : st
+    );
+    updateCurrentVar({ stones: nextStones });
+  };
+
+  const addStoneRow = () => {
+    const nextStones = [...(currentVar.stones || []), { role: '副鑽', qty: 1, caratEach: 0.01, pricePerCt: 356 }];
+    updateCurrentVar({ stones: nextStones });
+  };
+
+  const removeStoneRow = (stoneIdx) => {
+    if ((currentVar.stones || []).length <= 1) {
+      notify('至少保留一行鑽石明細');
+      return;
+    }
+    updateCurrentVar({ stones: currentVar.stones.filter((_, i) => i !== stoneIdx) });
+  };
+
+  const deleteCurrentVariant = () => {
+    if ((currentSku.sku_variants || []).length <= 1) {
+      notify('每個 SKU 至少要有 1 個變體');
+      return;
+    }
+    const nextVars = currentSku.sku_variants.filter((_, i) => i !== varIdx);
+    updateCurrentSku({ sku_variants: nextVars });
+    setVarIdx(0);
+    notify('已移除變體（請按儲存變更同步資料庫）');
+  };
+
+  const deleteCurrentSku = async () => {
+    if (skus.length <= 1) {
+      notify('至少保留 1 個 SKU');
+      return;
+    }
+    if (isSupabaseConfigured && supabase && !String(currentSku.id).startsWith('local-')) {
+      const { error } = await supabase.from('skus').delete().eq('sku_code', currentSku.sku_code);
+      if (error) {
+        notify('刪除失敗: ' + error.message);
+        return;
+      }
+    }
+    const remaining = skus.filter((s) => s.id !== currentSku.id);
+    setSkus(remaining);
+    setSelectedId(remaining[0]?.id || null);
+    setVarIdx(0);
+    notify(`已刪除 ${currentSku.sku_code}`);
+  };
+
   const saveCurrentSkuToDb = async () => {
     if (!currentSku) return;
     if (isSupabaseConfigured && supabase) {
@@ -248,7 +324,11 @@ export default function App() {
         notify('儲存失敗: ' + error.message);
         return;
       }
-      await supabase.from('sku_variants').delete().eq('sku_id', savedSku.id);
+      const { error: delErr } = await supabase.from('sku_variants').delete().eq('sku_id', savedSku.id);
+      if (delErr) {
+        notify('儲存變體失敗: ' + delErr.message);
+        return;
+      }
       const varPayload = currentSku.sku_variants.map((v, i) => ({
         sku_id: savedSku.id,
         variant_label: v.variant_label,
@@ -266,26 +346,34 @@ export default function App() {
         specification: v.specification || '',
         sort_order: i
       }));
-      await supabase.from('sku_variants').insert(varPayload);
+      const { error: insErr } = await supabase.from('sku_variants').insert(varPayload);
+      if (insErr) {
+        notify('寫入變體失敗: ' + insErr.message);
+        return;
+      }
     }
     notify(`已儲存 ${currentSku.sku_code}`);
   };
 
   const saveRatesToDb = async () => {
     if (isSupabaseConfigured && supabase) {
-      await supabase.from('metal_rates').upsert({
+      const { error } = await supabase.from('metal_rates').upsert({
         id: 1,
         rate_925: rates.rate925,
         rate_14k: rates.rate14k,
         rate_18k: rates.rate18k,
         updated_at: new Date().toISOString()
       });
+      if (error) {
+        notify('儲存金價失敗: ' + error.message);
+        return;
+      }
     }
     notify('已更新今日金價');
   };
 
   const handleNewSku = () => {
-    const code = `LGR-${1001 + skus.length}`;
+    const code = getNextSkuForType('Ring', skus);
     const newItem = {
       id: `new-${Date.now()}`,
       sku_code: code,
@@ -464,12 +552,15 @@ export default function App() {
 
             <div className="lg:col-span-8 space-y-5">
               <div className="bg-white rounded-2xl border border-stone-200 shadow-sm p-5">
-                <div className="flex items-center justify-between pb-4 mb-4 border-b border-stone-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-stone-100">
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-1 rounded-lg bg-stone-900 text-white text-xs font-bold">{currentSku.sku_code}</span>
                     <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-50 text-emerald-700">Onshelf: {currentSku.onshelf}</span>
                   </div>
                   <div className="flex gap-2">
+                    <button onClick={deleteCurrentSku} className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-medium flex items-center gap-1">
+                      <Trash2 className="w-3.5 h-3.5" /> 刪除 SKU
+                    </button>
                     <button onClick={saveCurrentSkuToDb} className="px-4 py-1.5 rounded-lg bg-stone-900 text-white text-xs font-medium flex items-center gap-1.5">
                       <Save className="w-3.5 h-3.5" /> 儲存變更
                     </button>
@@ -513,7 +604,24 @@ export default function App() {
                         <option value="Y">Y (上架中)</option>
                         <option value="N">N (草稿)</option>
                       </select>
-                      <select value={currentSku.type} onChange={(e) => updateCurrentSku({ type: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5">
+                      <select
+                        value={currentSku.type}
+                        onChange={(e) => {
+                          const nextType = e.target.value;
+                          const patch = { type: nextType };
+                          if (String(currentSku.id).startsWith('new-')) {
+                            const nextCode = getNextSkuForType(nextType, skus, currentSku.id);
+                            patch.sku_code = nextCode;
+                            patch.photo_filename = `${nextCode}-1.jpg`;
+                            if (String(currentSku.name_zh || '').startsWith('「新品名稱」')) {
+                              const zhLabel = (TYPE_META[nextType] || TYPE_META.Ring).zh;
+                              patch.name_zh = `「新品名稱」培育鑽石${zhLabel}`;
+                            }
+                          }
+                          updateCurrentSku(patch);
+                        }}
+                        className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5"
+                      >
                         <option value="Ring">Ring</option>
                         <option value="Earring">Earring</option>
                         <option value="Pendant">Pendant</option>
@@ -539,47 +647,145 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <button
-                    onClick={() => {
-                      const next = [...currentSku.sku_variants, { ...currentVar, id: `v-${Date.now()}`, variant_label: '新卡數' }];
-                      updateCurrentSku({ sku_variants: next });
-                      setVarIdx(next.length - 1);
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium"
-                  >
-                    + 新增變體
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        const next = [...currentSku.sku_variants, { ...currentVar, id: `v-${Date.now()}`, variant_label: '新卡數' }];
+                        updateCurrentSku({ sku_variants: next });
+                        setVarIdx(next.length - 1);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium"
+                    >
+                      + 新增變體
+                    </button>
+                    <button onClick={deleteCurrentVariant} className="px-2.5 py-1 rounded-lg border border-stone-200 text-stone-500 hover:text-rose-600 hover:border-rose-200 text-xs font-medium">
+                      移除此變體
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <input value={currentVar.variant_label} onChange={(e) => updateCurrentVar({ variant_label: e.target.value })} className="text-xs font-semibold border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="變體標籤" />
-                  <input value={currentVar.cut || ''} onChange={(e) => updateCurrentVar({ cut: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="切割形狀" />
-                  <input value={currentVar.setting_style || ''} onChange={(e) => updateCurrentVar({ setting_style: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="鑲嵌工藝" />
+                  <div>
+                    <label className="block text-[11px] font-medium text-stone-500 mb-1">變體標籤 (修改此欄即改上方分頁名稱)</label>
+                    <input value={currentVar.variant_label} onChange={(e) => updateCurrentVar({ variant_label: e.target.value })} className="w-full text-xs font-semibold border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="變體標籤" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-stone-500 mb-1">切割形狀 (Cut)</label>
+                    <input value={currentVar.cut || ''} onChange={(e) => updateCurrentVar({ cut: e.target.value })} className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="切割形狀" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-stone-500 mb-1">鑲嵌工藝 (Setting)</label>
+                    <input value={currentVar.setting_style || ''} onChange={(e) => updateCurrentVar({ setting_style: e.target.value })} className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" placeholder="鑲嵌工藝" />
+                  </div>
                 </div>
 
-                {metrics && (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    {[
-                      { label: '925 純銀', wKey: 'w925', sKey: 'sell925', tc: Math.round(metrics.tc925) },
-                      { label: '14K 金', wKey: 'w14k', sKey: 'sell14k', tc: Math.round(metrics.tc14k) },
-                      { label: '18K 金', wKey: 'w18k', sKey: 'sell18k', tc: Math.round(metrics.tc18k) }
-                    ].map((m) => (
-                      <div key={m.label} className="rounded-xl border border-stone-200 p-3 space-y-2 bg-stone-50/40 text-xs">
-                        <div className="font-bold">{m.label}</div>
-                        <div className="flex justify-between items-center">
-                          <span className="text-stone-500">金重 (g)</span>
-                          <input type="number" step="0.01" value={currentVar[m.wKey]} onChange={(e) => updateCurrentVar({ [m.wKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right" />
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-stone-500">總成本</span>
-                          <span className="font-semibold">${m.tc.toLocaleString()}</span>
-                        </div>
-                        <div className="flex justify-between items-center pt-1 border-t border-stone-200">
-                          <span className="font-semibold">Selling ($)</span>
-                          <input type="number" step="10" value={currentVar[m.sKey]} onChange={(e) => updateCurrentVar({ [m.sKey]: Number(e.target.value) || 0 })} className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-right font-bold" />
-                        </div>
+                {/* 鑽石明細 */}
+                <div className="bg-stone-50/80 rounded-xl border border-stone-200/80 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-stone-800 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-700" /> 鑽石明細 (免打斜線，自動計總鑽石價值)
+                    </h3>
+                    <button onClick={addStoneRow} className="px-2.5 py-1 rounded-md bg-white border border-stone-200 text-xs font-medium text-stone-700 hover:bg-stone-100">
+                      + 加石種
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-stone-500 border-b border-stone-200 text-left">
+                          <th className="pb-1.5 font-medium">角色/備註</th>
+                          <th className="pb-1.5 font-medium w-20">粒數</th>
+                          <th className="pb-1.5 font-medium w-24">單顆卡重 (ct)</th>
+                          <th className="pb-1.5 font-medium w-28">每卡價錢 ($/ct)</th>
+                          <th className="pb-1.5 font-medium text-right w-24">小計價值</th>
+                          <th className="pb-1.5 w-8"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-stone-200/60">
+                        {(currentVar.stones || []).map((st, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 pr-2"><input value={st.role || ''} onChange={(e) => updateStoneRow(idx, 'role', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs" placeholder="主鑽/副鑽" /></td>
+                            <td className="py-1.5 pr-2"><input type="number" min="0" value={st.qty} onChange={(e) => updateStoneRow(idx, 'qty', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
+                            <td className="py-1.5 pr-2"><input type="number" step="0.001" min="0" value={st.caratEach} onChange={(e) => updateStoneRow(idx, 'caratEach', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
+                            <td className="py-1.5 pr-2"><input type="number" step="1" min="0" value={st.pricePerCt} onChange={(e) => updateStoneRow(idx, 'pricePerCt', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
+                            <td className="py-1.5 pr-2 text-right font-medium text-stone-800">${Math.round((Number(st.qty) || 0) * (Number(st.caratEach) || 0) * (Number(st.pricePerCt) || 0)).toLocaleString()}</td>
+                            <td className="py-1.5 text-right"><button onClick={() => removeStoneRow(idx)} className="text-stone-400 hover:text-rose-600 px-1">×</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {metrics && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-stone-200 text-xs">
+                      <div className="flex flex-wrap gap-4">
+                        <span>Size: <strong className="font-mono">{metrics.sizeStr}</strong></span>
+                        <span>總粒數: <strong>{metrics.totalQty}</strong> 粒</span>
+                        <span>總重: <strong>{metrics.totalCts.toFixed(2)}</strong> ctw</span>
                       </div>
-                    ))}
+                      <div>總鑽石價值: <strong className="text-amber-800 text-sm">${metrics.diamondVal.toLocaleString()}</strong></div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 鑲嵌費 (鑲工 + 做工) + 自動售價 */}
+                {metrics && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 bg-stone-50 rounded-xl p-3 border border-stone-200/80">
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-stone-600 font-medium">鑲工價錢 ($):</span>
+                          <input type="number" step="1" value={currentVar.setting_fee ?? 0} onChange={(e) => updateCurrentVar({ setting_fee: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded-lg px-2 py-1 text-right font-medium" />
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-stone-600 font-medium">做工價錢 ($):</span>
+                          <input type="number" step="1" value={currentVar.craft_fee ?? 0} onChange={(e) => updateCurrentVar({ craft_fee: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded-lg px-2 py-1 text-right font-medium" />
+                        </label>
+                        <span className="text-stone-500">鑲嵌費合計: <strong className="text-stone-900">${metrics.laborTotal.toLocaleString()}</strong></span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          const s925 = Math.round((metrics.tc925 * 3.5) / 10) * 10;
+                          const s14k = Math.round((metrics.tc14k * 3) / 10) * 10;
+                          const s18k = Math.round((s14k * 1.3) / 10) * 10;
+                          updateCurrentVar({ sell925: s925, sell14k: s14k, sell18k: s18k });
+                          notify('已按公式填入建議售價');
+                        }}
+                        className="px-3 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 text-xs font-medium"
+                      >
+                        按公式自動填入建議售價
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {[
+                        { label: '925 純銀', hint: 'cost × 3.5', wKey: 'w925', sKey: 'sell925', mc: Math.round(metrics.mc925), tc: Math.round(metrics.tc925) },
+                        { label: '14K 金', hint: 'cost × 3', wKey: 'w14k', sKey: 'sell14k', mc: metrics.mc14k.toFixed(2), tc: metrics.tc14k.toFixed(2) },
+                        { label: '18K 金', hint: '14K × 1.3', wKey: 'w18k', sKey: 'sell18k', mc: Math.round(metrics.mc18k), tc: Math.round(metrics.tc18k) }
+                      ].map((m) => (
+                        <div key={m.label} className="rounded-xl border border-stone-200 p-3 space-y-2 bg-stone-50/40 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold">{m.label}</span>
+                            <span className="text-[11px] text-stone-400">{m.hint}</span>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <span className="text-stone-500">金重 (g)</span>
+                            <input type="number" step="0.001" value={currentVar[m.wKey]} onChange={(e) => updateCurrentVar({ [m.wKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right" />
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-stone-500">金銀費 (金重×金價)</span>
+                            <span className="font-medium text-stone-700">${Number(m.mc).toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-stone-500">總成本 (鑽+鑲嵌+金銀)</span>
+                            <span className="font-semibold text-stone-900">${Number(m.tc).toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between items-center pt-1 border-t border-stone-200">
+                            <span className="font-semibold">Selling ($)</span>
+                            <input type="number" step="10" value={currentVar[m.sKey]} onChange={(e) => updateCurrentVar({ [m.sKey]: Number(e.target.value) || 0 })} className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-right font-bold" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 
@@ -599,7 +805,38 @@ export default function App() {
 
         {tab === 'export' && (
           <div className="space-y-5">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="bg-white rounded-2xl border border-stone-200 p-5 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2"><FileSpreadsheet className="w-4 h-4 text-emerald-700" /> 完整備份 CSV (31 欄)</h3>
+                <button
+                  onClick={() => {
+                    const headers = ['Onshelf', 'Type', 'Photo', 'LA SKU Number', 'AD Number', '中文品名', '商品描述', 'Specification', '鑽石Size', '總粒數', '鑽石重量 (cts)', '每卡價錢', '總鑽石價值', '鑲工價錢', '做工價錢', '925重 (g)', '925價 (市價)', '925成本', '925 總成本', '925 Selling', '14K重 (g)', '14K價 (市價)', '14K成本', '14K 總成本', '14K Selling', '18K重', '18K價 (市價)', '18K成本', '18K 總成本', '18K Selling', 'Remarks'];
+                    const rows = [headers.map(csvEscape).join(',')];
+                    skus.forEach((s) => {
+                      (s.sku_variants || []).forEach((v, idx) => {
+                        const m = calcVariantMetrics(v, rates);
+                        const perCtStr = (v.stones || []).map((st) => st.pricePerCt).join('/');
+                        rows.push([
+                          s.onshelf, s.type, idx === 0 ? s.photo_filename : 'Same', s.sku_code, s.ad_number || '',
+                          idx === 0 ? s.name_zh : 'Same', idx === 0 ? s.description : 'Same',
+                          v.specification || buildSpecTemplate(s, v, rates),
+                          m.sizeStr, m.totalQty, m.totalCts, perCtStr, m.diamondVal, v.setting_fee, v.craft_fee,
+                          v.w925, rates.rate925, Math.round(m.mc925), Math.round(m.tc925), v.sell925,
+                          v.w14k, rates.rate14k, m.mc14k.toFixed(2), m.tc14k.toFixed(2), v.sell14k,
+                          v.w18k, rates.rate18k, Math.round(m.mc18k), Math.round(m.tc18k), v.sell18k,
+                          idx === 0 ? (s.remarks || '') : ''
+                        ].map(csvEscape).join(','));
+                      });
+                    });
+                    downloadFile('lunico_amore_sku_full_backup.csv', '\uFEFF' + rows.join('\n'), 'text/csv;charset=utf-8;');
+                    notify('已下載完整 31 欄 CSV');
+                  }}
+                  className="w-full py-2 rounded-xl bg-stone-900 text-white text-xs font-medium"
+                >
+                  下載完整 31 欄 CSV
+                </button>
+              </div>
+
               <div className="bg-white rounded-2xl border border-stone-200 p-5 space-y-3">
                 <h3 className="text-sm font-bold flex items-center gap-2"><ShoppingBag className="w-4 h-4 text-amber-700" /> Boutir (掌舖) 上架專用 CSV</h3>
                 <button
