@@ -19,9 +19,10 @@ const TYPE_META = {
 function getNextSkuForType(type, skuList, excludeId = null) {
   const prefix = (TYPE_META[type] || TYPE_META.Ring).prefix;
   let maxNum = 1000;
+  const re = new RegExp('^' + prefix + '-(\\d+)$', 'i');
   skuList.forEach((item) => {
     if (excludeId && item.id === excludeId) return;
-    const m = String(item.sku_code || '').match(new RegExp(`^${prefix}-(\d+)$`, 'i'));
+    const m = String(item.sku_code || '').trim().match(re);
     if (m) {
       const n = parseInt(m[1], 10);
       if (n > maxNum) maxNum = n;
@@ -49,19 +50,21 @@ function calcVariantMetrics(v, rates) {
   const craftFee = Number(v.craft_fee) || 0;
   const laborTotal = settingFee + craftFee;
   const baseFee = diamondVal + laborTotal;
-  const mc925 = (Number(v.w925) || 0) * rates.rate925;
-  const mc14k = (Number(v.w14k) || 0) * rates.rate14k;
-  const mc18k = (Number(v.w18k) || 0) * rates.rate18k;
+  const mc925 = Math.round((Number(v.w925) || 0) * rates.rate925);
+  const mc14k = Math.round((Number(v.w14k) || 0) * rates.rate14k);
+  const mc18k = Math.round((Number(v.w18k) || 0) * rates.rate18k);
+  const roundedDiamondVal = Math.round(diamondVal);
+  const roundedBase = roundedDiamondVal + Math.round(laborTotal);
   return {
     sizeStr: sizeParts.join('/') || '-',
     totalQty,
     totalCts: Number(totalCts.toFixed(2)),
-    diamondVal: Math.round(diamondVal),
-    laborTotal,
+    diamondVal: roundedDiamondVal,
+    laborTotal: Math.round(laborTotal),
     mc925, mc14k, mc18k,
-    tc925: baseFee + mc925,
-    tc14k: baseFee + mc14k,
-    tc18k: baseFee + mc18k
+    tc925: Math.round(roundedBase + mc925),
+    tc14k: Math.round(roundedBase + mc14k),
+    tc18k: Math.round(roundedBase + mc18k)
   };
 }
 
@@ -744,9 +747,9 @@ export default function App() {
                       </div>
                       <button
                         onClick={() => {
-                          const s925 = Math.round((metrics.tc925 * 3.5) / 10) * 10;
-                          const s14k = Math.round((metrics.tc14k * 3) / 10) * 10;
-                          const s18k = Math.round((s14k * 1.3) / 10) * 10;
+                          const s925 = Math.round(metrics.tc925 * 3.5);
+                          const s14k = Math.round(metrics.tc14k * 2.5);
+                          const s18k = Math.round(s14k * 1.3);
                           updateCurrentVar({ sell925: s925, sell14k: s14k, sell18k: s18k });
                           notify('已按公式填入建議售價');
                         }}
@@ -759,7 +762,7 @@ export default function App() {
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {[
                         { label: '925 純銀', hint: 'cost × 3.5', wKey: 'w925', sKey: 'sell925', mc: Math.round(metrics.mc925), tc: Math.round(metrics.tc925) },
-                        { label: '14K 金', hint: 'cost × 3', wKey: 'w14k', sKey: 'sell14k', mc: metrics.mc14k.toFixed(2), tc: metrics.tc14k.toFixed(2) },
+                        { label: '14K 金', hint: 'cost × 2.5', wKey: 'w14k', sKey: 'sell14k', mc: Math.round(metrics.mc14k), tc: Math.round(metrics.tc14k) },
                         { label: '18K 金', hint: '14K × 1.3', wKey: 'w18k', sKey: 'sell18k', mc: Math.round(metrics.mc18k), tc: Math.round(metrics.tc18k) }
                       ].map((m) => (
                         <div key={m.label} className="rounded-xl border border-stone-200 p-3 space-y-2 bg-stone-50/40 text-xs">
@@ -822,7 +825,7 @@ export default function App() {
                           v.specification || buildSpecTemplate(s, v, rates),
                           m.sizeStr, m.totalQty, m.totalCts, perCtStr, m.diamondVal, v.setting_fee, v.craft_fee,
                           v.w925, rates.rate925, Math.round(m.mc925), Math.round(m.tc925), v.sell925,
-                          v.w14k, rates.rate14k, m.mc14k.toFixed(2), m.tc14k.toFixed(2), v.sell14k,
+                          v.w14k, rates.rate14k, Math.round(m.mc14k), Math.round(m.tc14k), v.sell14k,
                           v.w18k, rates.rate18k, Math.round(m.mc18k), Math.round(m.tc18k), v.sell18k,
                           idx === 0 ? (s.remarks || '') : ''
                         ].map(csvEscape).join(','));
