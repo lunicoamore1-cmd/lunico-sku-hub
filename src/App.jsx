@@ -31,6 +31,12 @@ function getNextSkuForType(type, skuList, excludeId = null) {
   return `${prefix}-${maxNum + 1}`;
 }
 
+function statusMeta(v) {
+  if (v === 'Y') return { label: '已上架', badge: 'bg-emerald-50 text-emerald-700' };
+  if (v === 'P') return { label: '待上架', badge: 'bg-amber-100 text-amber-800' };
+  return { label: '草稿', badge: 'bg-stone-100 text-stone-500' };
+}
+
 function calcVariantMetrics(v, rates) {
   const stones = v.stones || [];
   let totalQty = 0;
@@ -118,7 +124,7 @@ export default function App() {
   const [toast, setToast] = useState('');
   const [showGeminiModal, setShowGeminiModal] = useState(false);
   const [geminiJsonText, setGeminiJsonText] = useState('');
-  const [onshelfOnlyGrok, setOnshelfOnlyGrok] = useState(true);
+  const [grokStatusFilter, setGrokStatusFilter] = useState('P');
 
   const notify = (msg) => {
     setToast(msg);
@@ -181,9 +187,9 @@ export default function App() {
     brand: 'Lunico Amore',
     website: 'https://lunicoamore.net',
     currency: 'HKD',
-    count: skus.filter((s) => !onshelfOnlyGrok || s.onshelf === 'Y').length,
+    count: skus.filter((s) => grokStatusFilter === 'ALL' || s.onshelf === grokStatusFilter).length,
     skus: skus
-      .filter((s) => !onshelfOnlyGrok || s.onshelf === 'Y')
+      .filter((s) => grokStatusFilter === 'ALL' || s.onshelf === grokStatusFilter)
       .map((s) => ({
         sku: s.sku_code,
         onshelf: s.onshelf,
@@ -205,7 +211,7 @@ export default function App() {
           }
         }))
       }))
-  }), [skus, onshelfOnlyGrok, rates]);
+  }), [skus, grokStatusFilter, rates]);
 
   if (!unlocked) {
     return (
@@ -520,8 +526,9 @@ export default function App() {
                   </select>
                   <select value={onshelfFilter} onChange={(e) => setOnshelfFilter(e.target.value)} className="text-xs bg-white border border-stone-200 rounded-lg px-2 py-1.5">
                     <option value="ALL">全部狀態</option>
-                    <option value="Y">Onshelf (Y)</option>
-                    <option value="N">Draft (N)</option>
+                    <option value="N">草稿 (N)</option>
+                    <option value="P">待上架 (P)</option>
+                    <option value="Y">已上架 (Y)</option>
                   </select>
                 </div>
               </div>
@@ -540,7 +547,7 @@ export default function App() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold">{s.sku_code}</span>
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${s.onshelf === 'Y' ? 'bg-emerald-50 text-emerald-700' : 'bg-stone-100 text-stone-500'}`}>{s.onshelf === 'Y' ? '上架' : '草稿'}</span>
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${statusMeta(s.onshelf).badge}`}>{statusMeta(s.onshelf).label}</span>
                       </div>
                       <p className="text-xs text-stone-700 truncate mt-0.5">{s.name_zh}</p>
                       <div className="text-[11px] text-stone-400 mt-1 flex justify-between">
@@ -558,7 +565,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-stone-100">
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-1 rounded-lg bg-stone-900 text-white text-xs font-bold">{currentSku.sku_code}</span>
-                    <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-50 text-emerald-700">Onshelf: {currentSku.onshelf}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusMeta(currentSku.onshelf).badge}`}>{statusMeta(currentSku.onshelf).label} ({currentSku.onshelf})</span>
                   </div>
                   <div className="flex gap-2">
                     <button onClick={deleteCurrentSku} className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-medium flex items-center gap-1">
@@ -604,8 +611,9 @@ export default function App() {
                   <div className="md:col-span-8 space-y-3">
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       <select value={currentSku.onshelf} onChange={(e) => updateCurrentSku({ onshelf: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5">
-                        <option value="Y">Y (上架中)</option>
-                        <option value="N">N (草稿)</option>
+                        <option value="N">草稿 (N)</option>
+                        <option value="P">待上架 (P)</option>
+                        <option value="Y">已上架 (Y)</option>
                       </select>
                       <select
                         value={currentSku.type}
@@ -845,7 +853,7 @@ export default function App() {
                 <button
                   onClick={() => {
                     const rows = ['Handle_SKU,Variant_SKU,Product_Name_ZH,Category,Variant_Carat,Metal_Option,Price_HKD,Description,Specification,Photo_Filename'];
-                    skus.filter((s) => s.onshelf === 'Y').forEach((s) => {
+                    skus.filter((s) => grokStatusFilter === 'ALL' || s.onshelf === grokStatusFilter).forEach((s) => {
                       (s.sku_variants || []).forEach((v) => {
                         const ctsCode = String(Math.round(calcVariantMetrics(v, rates).totalCts * 100)).padStart(3, '0');
                         [['925', '925純銀', v.sell925], ['14', '14K金', v.sell14k], ['18', '18K金', v.sell18k]].forEach(([code, label, price]) => {
@@ -879,9 +887,11 @@ export default function App() {
             <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
               <div className="px-5 py-3 border-b border-stone-200 flex justify-between items-center bg-stone-50">
                 <span className="text-xs font-bold">Grok Bot Feed 預覽 (/api/public-skus)</span>
-                <label className="text-xs flex items-center gap-1.5">
-                  <input type="checkbox" checked={onshelfOnlyGrok} onChange={(e) => setOnshelfOnlyGrok(e.target.checked)} /> 只輸出 Onshelf = Y
-                </label>
+                <select value={grokStatusFilter} onChange={(e) => setGrokStatusFilter(e.target.value)} className="text-xs bg-white border border-stone-200 rounded-lg px-2.5 py-1">
+                  <option value="P">只輸出 待上架 (P)</option>
+                  <option value="Y">只輸出 已上架 (Y)</option>
+                  <option value="ALL">全部狀態</option>
+                </select>
               </div>
               <pre className="p-4 text-xs font-mono bg-stone-950 text-emerald-300 overflow-x-auto max-h-[420px]">{JSON.stringify(grokPayload, null, 2)}</pre>
             </div>
