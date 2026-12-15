@@ -31,6 +31,16 @@ function getNextSkuForType(type, skuList, excludeId = null) {
   return `${prefix}-${maxNum + 1}`;
 }
 
+function normalizePhotoUrl(url) {
+  const s = (url || '').trim();
+  if (!s) return '';
+  const m1 = s.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (m1) return `https://lh3.googleusercontent.com/d/${m1[1]}=w1000`;
+  const m2 = s.match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/);
+  if (m2) return `https://lh3.googleusercontent.com/d/${m2[1]}=w1000`;
+  return s;
+}
+
 function statusMeta(v) {
   if (v === 'Y') return { label: '已上架', badge: 'bg-emerald-50 text-emerald-700' };
   if (v === 'P') return { label: '待上架', badge: 'bg-amber-100 text-amber-800' };
@@ -195,7 +205,7 @@ export default function App() {
         onshelf: s.onshelf,
         type: s.type,
         photo_filename: s.photo_filename,
-        photo_url: s.photo_url || null,
+        photo_url: normalizePhotoUrl(s.photo_url) || null,
         name_zh: s.name_zh,
         description: s.description,
         variants: (s.sku_variants || []).map((v) => ({
@@ -540,7 +550,7 @@ export default function App() {
                     className={`w-full text-left p-3 flex items-center gap-3 ${s.id === currentSku.id ? 'bg-amber-50/80 border-l-4 border-l-amber-700' : 'hover:bg-stone-50'}`}
                   >
                     {s.photo_url ? (
-                      <img src={s.photo_url} alt={s.sku_code} className="w-12 h-12 rounded-lg object-cover border border-stone-200 shrink-0" />
+                      <img src={normalizePhotoUrl(s.photo_url)} alt={s.sku_code} className="w-12 h-12 rounded-lg object-cover border border-stone-200 shrink-0" />
                     ) : (
                       <div className="w-12 h-12 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-amber-800/60 shrink-0"><Gem className="w-5 h-5" /></div>
                     )}
@@ -581,7 +591,7 @@ export default function App() {
                   <div className="md:col-span-4 space-y-2.5">
                     <div className="aspect-square rounded-xl border-2 border-dashed border-stone-200 bg-stone-50 overflow-hidden relative flex items-center justify-center">
                       {currentSku.photo_url ? (
-                        <img src={currentSku.photo_url} alt={currentSku.sku_code} className="w-full h-full object-cover" />
+                        <img src={normalizePhotoUrl(currentSku.photo_url)} alt={currentSku.sku_code} className="w-full h-full object-cover" />
                       ) : (
                         <div className="text-center p-4 text-stone-400">
                           <Gem className="w-10 h-10 mx-auto mb-2 text-amber-700/50" />
@@ -605,7 +615,7 @@ export default function App() {
                       </label>
                     </div>
                     <input value={currentSku.photo_filename || ''} onChange={(e) => updateCurrentSku({ photo_filename: e.target.value })} placeholder="Photo Filename" className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" />
-                    <input value={currentSku.photo_url || ''} onChange={(e) => updateCurrentSku({ photo_url: e.target.value })} placeholder="Photo URL (https://...)" className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" />
+                    <input value={currentSku.photo_url || ''} onChange={(e) => updateCurrentSku({ photo_url: normalizePhotoUrl(e.target.value) })} placeholder="Photo URL (https://...)" className="w-full text-xs border border-stone-200 rounded-lg px-2.5 py-1.5" />
                   </div>
 
                   <div className="md:col-span-8 space-y-3">
