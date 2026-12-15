@@ -41,6 +41,10 @@ function normalizePhotoUrl(url) {
   return s;
 }
 
+function isMetalEnabled(v, key) {
+  return v?.[key] !== false;
+}
+
 function statusMeta(v) {
   if (v === 'Y') return { label: '已上架', badge: 'bg-emerald-50 text-emerald-700' };
   if (v === 'P') return { label: '待上架', badge: 'bg-amber-100 text-amber-800' };
@@ -208,18 +212,34 @@ export default function App() {
         photo_url: normalizePhotoUrl(s.photo_url) || null,
         name_zh: s.name_zh,
         description: s.description,
-        variants: (s.sku_variants || []).map((v) => ({
-          variant_label: v.variant_label,
-          cut: v.cut,
-          setting_style: v.setting_style,
-          total_carats: calcVariantMetrics(v, rates).totalCts,
-          specification: v.specification || buildSpecTemplate(s, v, rates),
-          selling_prices_hkd: {
-            silver_925: Number(v.sell925) || 0,
-            gold_14k: Number(v.sell14k) || 0,
-            gold_18k: Number(v.sell18k) || 0
+        variants: (s.sku_variants || []).map((v) => {
+          const prices = {};
+          const options = [];
+          if (isMetalEnabled(v, 'enable_925')) {
+            const p = Number(v.sell925) || 0;
+            prices.silver_925 = p;
+            options.push({ metal: '925純銀', code: '925', price_hkd: p });
           }
-        }))
+          if (isMetalEnabled(v, 'enable_14k')) {
+            const p = Number(v.sell14k) || 0;
+            prices.gold_14k = p;
+            options.push({ metal: '14K金', code: '14', price_hkd: p });
+          }
+          if (isMetalEnabled(v, 'enable_18k')) {
+            const p = Number(v.sell18k) || 0;
+            prices.gold_18k = p;
+            options.push({ metal: '18K金', code: '18', price_hkd: p });
+          }
+          return {
+            variant_label: v.variant_label,
+            cut: v.cut,
+            setting_style: v.setting_style,
+            total_carats: calcVariantMetrics(v, rates).totalCts,
+            specification: v.specification || buildSpecTemplate(s, v, rates),
+            metal_options: options,
+            selling_prices_hkd: prices
+          };
+        })
       }))
   }), [skus, grokStatusFilter, rates]);
 
@@ -322,6 +342,13 @@ export default function App() {
 
   const saveCurrentSkuToDb = async () => {
     if (!currentSku) return;
+    const hasInvalidVar = (currentSku.sku_variants || []).some(
+      (v) => !isMetalEnabled(v, 'enable_925') && !isMetalEnabled(v, 'enable_14k') && !isMetalEnabled(v, 'enable_18k')
+    );
+    if (hasInvalidVar) {
+      notify('每個變體至少需勾選 1 種上架材質');
+      return;
+    }
     if (isSupabaseConfigured && supabase) {
       const { data: savedSku, error } = await supabase
         .from('skus')
@@ -356,12 +383,15 @@ export default function App() {
         stones: v.stones || [],
         setting_fee: Number(v.setting_fee) || 0,
         craft_fee: Number(v.craft_fee) || 0,
+        enable_925: isMetalEnabled(v, 'enable_925'),
+        enable_14k: isMetalEnabled(v, 'enable_14k'),
+        enable_18k: isMetalEnabled(v, 'enable_18k'),
         w925: Number(v.w925) || 0,
         w14k: Number(v.w14k) || 0,
         w18k: Number(v.w18k) || 0,
-        sell925: Number(v.sell925) || 0,
-        sell14k: Number(v.sell14k) || 0,
-        sell18k: Number(v.sell18k) || 0,
+        sell925: isMetalEnabled(v, 'enable_925') ? (Number(v.sell925) || 0) : null,
+        sell14k: isMetalEnabled(v, 'enable_14k') ? (Number(v.sell14k) || 0) : null,
+        sell18k: isMetalEnabled(v, 'enable_18k') ? (Number(v.sell18k) || 0) : null,
         specification: v.specification || '',
         sort_order: i
       }));
@@ -411,7 +441,7 @@ export default function App() {
         setting_style: '經典四爪鑲嵌',
         stones: [{ role: '主鑽', qty: 1, caratEach: 1.0, pricePerCt: 686 }],
         setting_fee: 80, craft_fee: 250,
-        w925: 2.0, w14k: 2.5, w18k: 3.0,
+        enable_925: true, enable_14k: true, enable_18k: true, w925: 2.0, w14k: 2.5, w18k: 3.0,
         sell925: 0, sell14k: 0, sell18k: 0,
         specification: ''
       }]
@@ -444,7 +474,7 @@ export default function App() {
           setting_style: p.settingStyle || '',
           stones: [{ role: '主鑽', qty: 1, caratEach: 1.0, pricePerCt: 686 }],
           setting_fee: 80, craft_fee: 250,
-          w925: 2.0, w14k: 2.5, w18k: 3.0,
+          enable_925: true, enable_14k: true, enable_18k: true, w925: 2.0, w14k: 2.5, w18k: 3.0,
           sell925: 0, sell14k: 0, sell18k: 0,
           specification: p.specification || ''
         }]
@@ -562,7 +592,14 @@ export default function App() {
                       <p className="text-xs text-stone-700 truncate mt-0.5">{s.name_zh}</p>
                       <div className="text-[11px] text-stone-400 mt-1 flex justify-between">
                         <span>{s.type}</span>
-                        <span className="font-medium text-stone-600">14K ${Number(s.sku_variants?.[0]?.sell14k || 0).toLocaleString()}</span>
+                        <span className="font-medium text-stone-600">{(() => {
+                          const v0 = s.sku_variants?.[0];
+                          if (!v0) return '—';
+                          if (isMetalEnabled(v0, 'enable_14k')) return `14K $${Number(v0.sell14k || 0).toLocaleString()}`;
+                          if (isMetalEnabled(v0, 'enable_18k')) return `18K $${Number(v0.sell18k || 0).toLocaleString()}`;
+                          if (isMetalEnabled(v0, 'enable_925')) return `925 $${Number(v0.sell925 || 0).toLocaleString()}`;
+                          return '未啟用材質';
+                        })()}</span>
                       </div>
                     </div>
                   </button>
@@ -765,11 +802,23 @@ export default function App() {
                       </div>
                       <button
                         onClick={() => {
-                          const s925 = Math.round(metrics.tc925 * 3.5);
-                          const s14k = Math.round(metrics.tc14k * 2.5);
-                          const s18k = Math.round(s14k * 1.3);
-                          updateCurrentVar({ sell925: s925, sell14k: s14k, sell18k: s18k });
-                          notify('已按公式填入建議售價');
+                          const en925 = isMetalEnabled(currentVar, 'enable_925');
+                          const en14k = isMetalEnabled(currentVar, 'enable_14k');
+                          const en18k = isMetalEnabled(currentVar, 'enable_18k');
+                          const s925 = en925 ? Math.round(metrics.tc925 * 3.5) : null;
+                          const s14k = en14k ? Math.round(metrics.tc14k * 2.5) : null;
+                          const updates = { sell925: s925, sell14k: s14k };
+                          if (!en18k) {
+                            updates.sell18k = null;
+                          } else if (en14k && s14k > 0) {
+                            updates.sell18k = Math.round(s14k * 1.3);
+                          }
+                          updateCurrentVar(updates);
+                          if (en18k && !en14k) {
+                            notify('已按公式填入（未啟用 14K，18K 請手動輸入）');
+                          } else {
+                            notify('已按公式填入建議售價');
+                          }
                         }}
                         className="px-3 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 text-xs font-medium"
                       >
@@ -779,18 +828,37 @@ export default function App() {
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {[
-                        { label: '925 純銀', hint: 'cost × 3.5', wKey: 'w925', sKey: 'sell925', mc: Math.round(metrics.mc925), tc: Math.round(metrics.tc925) },
-                        { label: '14K 金', hint: 'cost × 2.5', wKey: 'w14k', sKey: 'sell14k', mc: Math.round(metrics.mc14k), tc: Math.round(metrics.tc14k) },
-                        { label: '18K 金', hint: '14K × 1.3', wKey: 'w18k', sKey: 'sell18k', mc: Math.round(metrics.mc18k), tc: Math.round(metrics.tc18k) }
-                      ].map((m) => (
-                        <div key={m.label} className="rounded-xl border border-stone-200 p-3 space-y-2 bg-stone-50/40 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold">{m.label}</span>
-                            <span className="text-[11px] text-stone-400">{m.hint}</span>
+                        { label: '925 純銀', hint: 'cost × 3.5', enKey: 'enable_925', wKey: 'w925', sKey: 'sell925', mc: Math.round(metrics.mc925), tc: Math.round(metrics.tc925) },
+                        { label: '14K 金', hint: 'cost × 2.5', enKey: 'enable_14k', wKey: 'w14k', sKey: 'sell14k', mc: Math.round(metrics.mc14k), tc: Math.round(metrics.tc14k) },
+                        { label: '18K 金', hint: '14K × 1.3', enKey: 'enable_18k', wKey: 'w18k', sKey: 'sell18k', mc: Math.round(metrics.mc18k), tc: Math.round(metrics.tc18k) }
+                      ].map((m) => {
+                        const enabled = isMetalEnabled(currentVar, m.enKey);
+                        return (
+                        <div key={m.label} className={`rounded-xl border border-stone-200 p-3 space-y-2 text-xs transition-opacity ${enabled ? 'bg-stone-50/40' : 'bg-stone-100/80 opacity-50'}`}>
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <span className="font-bold">{m.label}</span>
+                              <span className="text-[11px] text-stone-400 ml-1.5">{m.hint}</span>
+                            </div>
+                            <label className="flex items-center gap-1 cursor-pointer select-none text-[11px] font-medium text-stone-700">
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  updateCurrentVar({
+                                    [m.enKey]: checked,
+                                    [m.sKey]: checked ? (currentVar[m.sKey] ?? 0) : null
+                                  });
+                                }}
+                                className="rounded border-stone-300 text-amber-700 focus:ring-amber-600"
+                              />
+                              上架此材質
+                            </label>
                           </div>
                           <div className="flex justify-between items-center">
                             <span className="text-stone-500">金重 (g)</span>
-                            <input type="number" step="0.001" value={currentVar[m.wKey]} onChange={(e) => updateCurrentVar({ [m.wKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right" />
+                            <input type="number" step="0.001" disabled={!enabled} value={currentVar[m.wKey]} onChange={(e) => updateCurrentVar({ [m.wKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right disabled:bg-stone-100" />
                           </div>
                           <div className="flex justify-between">
                             <span className="text-stone-500">金銀費 (金重×金價)</span>
@@ -802,10 +870,19 @@ export default function App() {
                           </div>
                           <div className="flex justify-between items-center pt-1 border-t border-stone-200">
                             <span className="font-semibold">Selling ($)</span>
-                            <input type="number" step="10" value={currentVar[m.sKey]} onChange={(e) => updateCurrentVar({ [m.sKey]: Number(e.target.value) || 0 })} className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-right font-bold" />
+                            <input
+                              type="number"
+                              step="10"
+                              disabled={!enabled}
+                              placeholder={enabled ? '0' : '未上架'}
+                              value={enabled ? (currentVar[m.sKey] ?? '') : ''}
+                              onChange={(e) => updateCurrentVar({ [m.sKey]: e.target.value === '' ? null : Number(e.target.value) })}
+                              className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-right font-bold disabled:bg-stone-100 disabled:border-stone-200 disabled:text-stone-400"
+                            />
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -866,8 +943,8 @@ export default function App() {
                     skus.filter((s) => grokStatusFilter === 'ALL' || s.onshelf === grokStatusFilter).forEach((s) => {
                       (s.sku_variants || []).forEach((v) => {
                         const ctsCode = String(Math.round(calcVariantMetrics(v, rates).totalCts * 100)).padStart(3, '0');
-                        [['925', '925純銀', v.sell925], ['14', '14K金', v.sell14k], ['18', '18K金', v.sell18k]].forEach(([code, label, price]) => {
-                          if (!price) return;
+                        [['925', '925純銀', v.sell925, isMetalEnabled(v, 'enable_925')], ['14', '14K金', v.sell14k, isMetalEnabled(v, 'enable_14k')], ['18', '18K金', v.sell18k, isMetalEnabled(v, 'enable_18k')]].forEach(([code, label, price, isEn]) => {
+                          if (!isEn || !price) return;
                           rows.push([s.sku_code, `${s.sku_code}-${ctsCode}-${code}`, s.name_zh, s.type, v.variant_label, label, price, s.description, v.specification || buildSpecTemplate(s, v, rates), s.photo_filename].map(csvEscape).join(','));
                         });
                       });
