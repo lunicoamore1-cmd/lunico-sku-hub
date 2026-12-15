@@ -8,6 +8,28 @@ import { INITIAL_RATES, INITIAL_SKUS } from './data/seedSkus';
 
 const PASSCODE = import.meta.env.VITE_APP_PASSCODE || '';
 
+const TYPE_META = {
+  Ring: { prefix: 'LGR', zh: '戒指' },
+  Earring: { prefix: 'LGE', zh: '耳環' },
+  Pendant: { prefix: 'LGP', zh: '吊墜' },
+  Necklace: { prefix: 'LGN', zh: '項鏈' },
+  Bracelet: { prefix: 'LGB', zh: '手鏈' }
+};
+
+function getNextSkuForType(type, skuList, excludeId = null) {
+  const prefix = (TYPE_META[type] || TYPE_META.Ring).prefix;
+  let maxNum = 1000;
+  skuList.forEach((item) => {
+    if (excludeId && item.id === excludeId) return;
+    const m = String(item.sku_code || '').match(new RegExp(`^${prefix}-(\d+)$`, 'i'));
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  });
+  return `${prefix}-${maxNum + 1}`;
+}
+
 function calcVariantMetrics(v, rates) {
   const stones = v.stones || [];
   let totalQty = 0;
@@ -351,7 +373,7 @@ export default function App() {
   };
 
   const handleNewSku = () => {
-    const code = `LGR-${1001 + skus.length}`;
+    const code = getNextSkuForType('Ring', skus);
     const newItem = {
       id: `new-${Date.now()}`,
       sku_code: code,
@@ -582,7 +604,24 @@ export default function App() {
                         <option value="Y">Y (上架中)</option>
                         <option value="N">N (草稿)</option>
                       </select>
-                      <select value={currentSku.type} onChange={(e) => updateCurrentSku({ type: e.target.value })} className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5">
+                      <select
+                        value={currentSku.type}
+                        onChange={(e) => {
+                          const nextType = e.target.value;
+                          const patch = { type: nextType };
+                          if (String(currentSku.id).startsWith('new-')) {
+                            const nextCode = getNextSkuForType(nextType, skus, currentSku.id);
+                            patch.sku_code = nextCode;
+                            patch.photo_filename = `${nextCode}-1.jpg`;
+                            if (String(currentSku.name_zh || '').startsWith('「新品名稱」')) {
+                              const zhLabel = (TYPE_META[nextType] || TYPE_META.Ring).zh;
+                              patch.name_zh = `「新品名稱」培育鑽石${zhLabel}`;
+                            }
+                          }
+                          updateCurrentSku(patch);
+                        }}
+                        className="text-xs border border-stone-200 rounded-lg px-2.5 py-1.5"
+                      >
                         <option value="Ring">Ring</option>
                         <option value="Earring">Earring</option>
                         <option value="Pendant">Pendant</option>
