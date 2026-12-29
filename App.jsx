@@ -68,6 +68,13 @@ function statusMeta(v) {
   return { label: '草稿', badge: 'bg-stone-100 text-stone-500' };
 }
 
+function getStoneRowTotalCts(s) {
+  if (s && s.totalCarat !== undefined && s.totalCarat !== null && s.totalCarat !== '') {
+    return Number(s.totalCarat) || 0;
+  }
+  return (Number(s?.qty) || 0) * (Number(s?.caratEach) || 0);
+}
+
 function calcVariantMetrics(v, rates) {
   const stones = v.stones || [];
   let totalQty = 0;
@@ -78,30 +85,38 @@ function calcVariantMetrics(v, rates) {
     const q = Number(s.qty) || 0;
     const c = Number(s.caratEach) || 0;
     const p = Number(s.pricePerCt) || 0;
+    const rowCts = getStoneRowTotalCts(s);
     totalQty += q;
-    totalCts += q * c;
-    diamondVal += q * c * p;
+    totalCts += rowCts;
+    diamondVal += rowCts * p;
     if (q > 0 && c > 0) sizeParts.push(stones.length === 1 ? `${c}` : `${q}-${c.toFixed(2)}`);
   });
-  const settingFee = Number(v.setting_fee) || 0;
-  const craftFee = Number(v.craft_fee) || 0;
-  const laborTotal = settingFee + craftFee;
-  const baseFee = diamondVal + laborTotal;
+  const sf925 = Math.round(Number(v.setting_fee_925 ?? v.setting_fee) || 0);
+  const cf925 = Math.round(Number(v.craft_fee_925 ?? v.craft_fee) || 0);
+  const sf14k = Math.round(Number(v.setting_fee_14k ?? v.setting_fee) || 0);
+  const cf14k = Math.round(Number(v.craft_fee_14k ?? v.craft_fee) || 0);
+  const sf18k = Math.round(Number(v.setting_fee_18k ?? v.setting_fee) || 0);
+  const cf18k = Math.round(Number(v.craft_fee_18k ?? v.craft_fee) || 0);
+  const labor925 = sf925 + cf925;
+  const labor14k = sf14k + cf14k;
+  const labor18k = sf18k + cf18k;
   const mc925 = Math.round((Number(v.w925) || 0) * rates.rate925);
   const mc14k = Math.round((Number(v.w14k) || 0) * rates.rate14k);
   const mc18k = Math.round((Number(v.w18k) || 0) * rates.rate18k);
   const roundedDiamondVal = Math.round(diamondVal);
-  const roundedBase = roundedDiamondVal + Math.round(laborTotal);
   return {
     sizeStr: sizeParts.join('/') || '-',
     totalQty,
     totalCts: Number(totalCts.toFixed(2)),
     diamondVal: roundedDiamondVal,
-    laborTotal: Math.round(laborTotal),
+    sf925, cf925, labor925,
+    sf14k, cf14k, labor14k,
+    sf18k, cf18k, labor18k,
+    laborTotal: labor14k,
     mc925, mc14k, mc18k,
-    tc925: Math.round(roundedBase + mc925),
-    tc14k: Math.round(roundedBase + mc14k),
-    tc18k: Math.round(roundedBase + mc18k)
+    tc925: Math.round(roundedDiamondVal + labor925 + mc925),
+    tc14k: Math.round(roundedDiamondVal + labor14k + mc14k),
+    tc18k: Math.round(roundedDiamondVal + labor18k + mc18k)
   };
 }
 
@@ -308,9 +323,18 @@ export default function App() {
   };
 
   const updateStoneRow = (stoneIdx, field, val) => {
-    const nextStones = (currentVar.stones || []).map((st, idx) =>
-      idx === stoneIdx ? { ...st, [field]: field === 'role' ? val : (Number(val) || 0) } : st
-    );
+    const nextStones = (currentVar.stones || []).map((st, idx) => {
+      if (idx !== stoneIdx) return st;
+      if (field === 'role') return { ...st, role: val };
+      if (field === 'totalCarat') {
+        return { ...st, totalCarat: val === '' ? null : (Number(val) || 0) };
+      }
+      const updated = { ...st, [field]: Number(val) || 0 };
+      if (field === 'qty' || field === 'caratEach') {
+        updated.totalCarat = null;
+      }
+      return updated;
+    });
     updateCurrentVar({ stones: nextStones });
   };
 
@@ -398,8 +422,14 @@ export default function App() {
         cut: v.cut || '',
         setting_style: v.setting_style || '',
         stones: v.stones || [],
-        setting_fee: Number(v.setting_fee) || 0,
-        craft_fee: Number(v.craft_fee) || 0,
+        setting_fee: Math.round(Number(v.setting_fee_14k ?? v.setting_fee) || 0),
+        craft_fee: Math.round(Number(v.craft_fee_14k ?? v.craft_fee) || 0),
+        setting_fee_925: Math.round(Number(v.setting_fee_925 ?? v.setting_fee) || 0),
+        craft_fee_925: Math.round(Number(v.craft_fee_925 ?? v.craft_fee) || 0),
+        setting_fee_14k: Math.round(Number(v.setting_fee_14k ?? v.setting_fee) || 0),
+        craft_fee_14k: Math.round(Number(v.craft_fee_14k ?? v.craft_fee) || 0),
+        setting_fee_18k: Math.round(Number(v.setting_fee_18k ?? v.setting_fee) || 0),
+        craft_fee_18k: Math.round(Number(v.craft_fee_18k ?? v.craft_fee) || 0),
         enable_925: isMetalEnabled(v, 'enable_925'),
         enable_14k: isMetalEnabled(v, 'enable_14k'),
         enable_18k: isMetalEnabled(v, 'enable_18k'),
@@ -457,7 +487,7 @@ export default function App() {
         cut: '圓形明亮式切割 (Round Brilliant Cut)',
         setting_style: '經典四爪鑲嵌',
         stones: [{ role: '主鑽', qty: 1, caratEach: 1.0, pricePerCt: 686 }],
-        setting_fee: 80, craft_fee: 250,
+        setting_fee: 80, craft_fee: 250, setting_fee_925: 80, craft_fee_925: 250, setting_fee_14k: 80, craft_fee_14k: 250, setting_fee_18k: 80, craft_fee_18k: 250,
         enable_925: true, enable_14k: true, enable_18k: true, w925: 2.0, w14k: 2.5, w18k: 3.0,
         sell925: 0, sell14k: 0, sell18k: 0,
         specification: ''
@@ -490,7 +520,7 @@ export default function App() {
           cut: p.cut || '圓形明亮式切割 (Round Brilliant Cut)',
           setting_style: p.settingStyle || '',
           stones: [{ role: '主鑽', qty: 1, caratEach: 1.0, pricePerCt: 686 }],
-          setting_fee: 80, craft_fee: 250,
+          setting_fee: 80, craft_fee: 250, setting_fee_925: 80, craft_fee_925: 250, setting_fee_14k: 80, craft_fee_14k: 250, setting_fee_18k: 80, craft_fee_18k: 250,
           enable_925: true, enable_14k: true, enable_18k: true, w925: 2.0, w14k: 2.5, w18k: 3.0,
           sell925: 0, sell14k: 0, sell18k: 0,
           specification: p.specification || ''
@@ -771,6 +801,7 @@ export default function App() {
                           <th className="pb-1.5 font-medium">角色/備註</th>
                           <th className="pb-1.5 font-medium w-20">粒數</th>
                           <th className="pb-1.5 font-medium w-24">單顆卡重 (ct)</th>
+                          <th className="pb-1.5 font-medium w-24">總重量 (ct)</th>
                           <th className="pb-1.5 font-medium w-28">每卡價錢 ($/ct)</th>
                           <th className="pb-1.5 font-medium text-right w-24">小計價值</th>
                           <th className="pb-1.5 w-8"></th>
@@ -782,8 +813,19 @@ export default function App() {
                             <td className="py-1.5 pr-2"><input value={st.role || ''} onChange={(e) => updateStoneRow(idx, 'role', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs" placeholder="主鑽/副鑽" /></td>
                             <td className="py-1.5 pr-2"><input type="number" min="0" value={st.qty} onChange={(e) => updateStoneRow(idx, 'qty', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
                             <td className="py-1.5 pr-2"><input type="number" step="0.001" min="0" value={st.caratEach} onChange={(e) => updateStoneRow(idx, 'caratEach', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
+                            <td className="py-1.5 pr-2">
+                              <input
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                title="預設為粒數×單顆卡重；直接輸入可手動覆寫總重量"
+                                value={st.totalCarat !== undefined && st.totalCarat !== null && st.totalCarat !== '' ? st.totalCarat : Number(((Number(st.qty) || 0) * (Number(st.caratEach) || 0)).toFixed(3))}
+                                onChange={(e) => updateStoneRow(idx, 'totalCarat', e.target.value)}
+                                className={`w-full border rounded px-2 py-1 text-xs text-right font-medium ${st.totalCarat !== undefined && st.totalCarat !== null && st.totalCarat !== '' ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-white border-stone-200 text-stone-800'}`}
+                              />
+                            </td>
                             <td className="py-1.5 pr-2"><input type="number" step="1" min="0" value={st.pricePerCt} onChange={(e) => updateStoneRow(idx, 'pricePerCt', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
-                            <td className="py-1.5 pr-2 text-right font-medium text-stone-800">${Math.round((Number(st.qty) || 0) * (Number(st.caratEach) || 0) * (Number(st.pricePerCt) || 0)).toLocaleString()}</td>
+                            <td className="py-1.5 pr-2 text-right font-medium text-stone-800">${Math.round(getStoneRowTotalCts(st) * (Number(st.pricePerCt) || 0)).toLocaleString()}</td>
                             <td className="py-1.5 text-right"><button onClick={() => removeStoneRow(idx)} className="text-stone-400 hover:text-rose-600 px-1">×</button></td>
                           </tr>
                         ))}
@@ -806,17 +848,9 @@ export default function App() {
                 {metrics && (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3 bg-stone-50 rounded-xl p-3 border border-stone-200/80">
-                      <div className="flex flex-wrap items-center gap-3 text-xs">
-                        <label className="flex items-center gap-1.5">
-                          <span className="text-stone-600 font-medium">鑲工價錢 ($):</span>
-                          <input type="number" step="1" value={currentVar.setting_fee ?? 0} onChange={(e) => updateCurrentVar({ setting_fee: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded-lg px-2 py-1 text-right font-medium" />
-                        </label>
-                        <label className="flex items-center gap-1.5">
-                          <span className="text-stone-600 font-medium">做工價錢 ($):</span>
-                          <input type="number" step="1" value={currentVar.craft_fee ?? 0} onChange={(e) => updateCurrentVar({ craft_fee: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded-lg px-2 py-1 text-right font-medium" />
-                        </label>
-                        <span className="text-stone-500">鑲嵌費合計: <strong className="text-stone-900">${metrics.laborTotal.toLocaleString()}</strong></span>
-                      </div>
+                      <span className="text-xs text-stone-600">
+                        各材質獨立計價（總成本 = 鑽石總值 <strong className="text-amber-800">${metrics.diamondVal.toLocaleString()}</strong> + 該材質鑲嵌費 + 金銀費）
+                      </span>
                       <button
                         onClick={() => {
                           const en925 = isMetalEnabled(currentVar, 'enable_925');
@@ -845,14 +879,14 @@ export default function App() {
 
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {[
-                        { label: '925 純銀', hint: 'cost × 3.5', enKey: 'enable_925', wKey: 'w925', sKey: 'sell925', mc: Math.round(metrics.mc925), tc: Math.round(metrics.tc925) },
-                        { label: '14K 金', hint: 'cost × 2.5', enKey: 'enable_14k', wKey: 'w14k', sKey: 'sell14k', mc: Math.round(metrics.mc14k), tc: Math.round(metrics.tc14k) },
-                        { label: '18K 金', hint: '14K × 1.3', enKey: 'enable_18k', wKey: 'w18k', sKey: 'sell18k', mc: Math.round(metrics.mc18k), tc: Math.round(metrics.tc18k) }
+                        { label: '925 純銀', hint: 'cost × 3.5', enKey: 'enable_925', wKey: 'w925', sfKey: 'setting_fee_925', cfKey: 'craft_fee_925', sfVal: metrics.sf925, cfVal: metrics.cf925, labor: metrics.labor925, sKey: 'sell925', mc: Math.round(metrics.mc925), tc: Math.round(metrics.tc925) },
+                        { label: '14K 金', hint: 'cost × 2.5', enKey: 'enable_14k', wKey: 'w14k', sfKey: 'setting_fee_14k', cfKey: 'craft_fee_14k', sfVal: metrics.sf14k, cfVal: metrics.cf14k, labor: metrics.labor14k, sKey: 'sell14k', mc: Math.round(metrics.mc14k), tc: Math.round(metrics.tc14k) },
+                        { label: '18K 金', hint: '14K × 1.3', enKey: 'enable_18k', wKey: 'w18k', sfKey: 'setting_fee_18k', cfKey: 'craft_fee_18k', sfVal: metrics.sf18k, cfVal: metrics.cf18k, labor: metrics.labor18k, sKey: 'sell18k', mc: Math.round(metrics.mc18k), tc: Math.round(metrics.tc18k) }
                       ].map((m) => {
                         const enabled = isMetalEnabled(currentVar, m.enKey);
                         return (
                         <div key={m.label} className={`rounded-xl border border-stone-200 p-3 space-y-2 text-xs transition-opacity ${enabled ? 'bg-stone-50/40' : 'bg-stone-100/80 opacity-50'}`}>
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-2 pb-1 border-b border-stone-200/70">
                             <div>
                               <span className="font-bold">{m.label}</span>
                               <span className="text-[11px] text-stone-400 ml-1.5">{m.hint}</span>
@@ -881,8 +915,20 @@ export default function App() {
                             <span className="text-stone-500">金銀費 (金重×金價)</span>
                             <span className="font-medium text-stone-700">${Number(m.mc).toLocaleString()}</span>
                           </div>
-                          <div className="flex justify-between">
-                            <span className="text-stone-500">總成本 (鑽+鑲嵌+金銀)</span>
+                          <div className="flex justify-between items-center">
+                            <span className="text-stone-500">鑲工價錢 ($)</span>
+                            <input type="number" step="1" disabled={!enabled} value={m.sfVal} onChange={(e) => updateCurrentVar({ [m.sfKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right disabled:bg-stone-100" />
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <span className="text-stone-500">做工價錢 ($)</span>
+                            <input type="number" step="1" disabled={!enabled} value={m.cfVal} onChange={(e) => updateCurrentVar({ [m.cfKey]: Number(e.target.value) || 0 })} className="w-20 bg-white border border-stone-200 rounded px-2 py-1 text-right disabled:bg-stone-100" />
+                          </div>
+                          <div className="flex justify-between text-stone-500">
+                            <span>鑲嵌費合計</span>
+                            <span className="font-medium text-stone-700">${Number(m.labor).toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between pt-1 border-t border-stone-200/70">
+                            <span className="text-stone-600 font-medium">總成本 (鑽+鑲嵌+金銀)</span>
                             <span className="font-semibold text-stone-900">${Number(m.tc).toLocaleString()}</span>
                           </div>
                           <div className="flex justify-between items-center pt-1 border-t border-stone-200">
@@ -935,7 +981,7 @@ export default function App() {
                           s.onshelf, s.type, idx === 0 ? s.photo_filename : 'Same', s.sku_code, s.ad_number || '',
                           idx === 0 ? s.name_zh : 'Same', idx === 0 ? s.description : 'Same',
                           v.specification || buildSpecTemplate(s, v, rates),
-                          m.sizeStr, m.totalQty, m.totalCts, perCtStr, m.diamondVal, v.setting_fee, v.craft_fee,
+                          m.sizeStr, m.totalQty, m.totalCts, perCtStr, m.diamondVal, `925:${m.sf925}/14K:${m.sf14k}/18K:${m.sf18k}`, `925:${m.cf925}/14K:${m.cf14k}/18K:${m.cf18k}`,
                           v.w925, rates.rate925, Math.round(m.mc925), Math.round(m.tc925), v.sell925,
                           v.w14k, rates.rate14k, Math.round(m.mc14k), Math.round(m.tc14k), v.sell14k,
                           v.w18k, rates.rate18k, Math.round(m.mc18k), Math.round(m.tc18k), v.sell18k,
