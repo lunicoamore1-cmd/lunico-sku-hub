@@ -68,6 +68,13 @@ function statusMeta(v) {
   return { label: '草稿', badge: 'bg-stone-100 text-stone-500' };
 }
 
+function getStoneRowTotalCts(s) {
+  if (s && s.totalCarat !== undefined && s.totalCarat !== null && s.totalCarat !== '') {
+    return Number(s.totalCarat) || 0;
+  }
+  return (Number(s?.qty) || 0) * (Number(s?.caratEach) || 0);
+}
+
 function calcVariantMetrics(v, rates) {
   const stones = v.stones || [];
   let totalQty = 0;
@@ -78,9 +85,10 @@ function calcVariantMetrics(v, rates) {
     const q = Number(s.qty) || 0;
     const c = Number(s.caratEach) || 0;
     const p = Number(s.pricePerCt) || 0;
+    const rowCts = getStoneRowTotalCts(s);
     totalQty += q;
-    totalCts += q * c;
-    diamondVal += q * c * p;
+    totalCts += rowCts;
+    diamondVal += rowCts * p;
     if (q > 0 && c > 0) sizeParts.push(stones.length === 1 ? `${c}` : `${q}-${c.toFixed(2)}`);
   });
   const sf925 = Math.round(Number(v.setting_fee_925 ?? v.setting_fee) || 0);
@@ -315,9 +323,18 @@ export default function App() {
   };
 
   const updateStoneRow = (stoneIdx, field, val) => {
-    const nextStones = (currentVar.stones || []).map((st, idx) =>
-      idx === stoneIdx ? { ...st, [field]: field === 'role' ? val : (Number(val) || 0) } : st
-    );
+    const nextStones = (currentVar.stones || []).map((st, idx) => {
+      if (idx !== stoneIdx) return st;
+      if (field === 'role') return { ...st, role: val };
+      if (field === 'totalCarat') {
+        return { ...st, totalCarat: val === '' ? null : (Number(val) || 0) };
+      }
+      const updated = { ...st, [field]: Number(val) || 0 };
+      if (field === 'qty' || field === 'caratEach') {
+        updated.totalCarat = null;
+      }
+      return updated;
+    });
     updateCurrentVar({ stones: nextStones });
   };
 
@@ -784,6 +801,7 @@ export default function App() {
                           <th className="pb-1.5 font-medium">角色/備註</th>
                           <th className="pb-1.5 font-medium w-20">粒數</th>
                           <th className="pb-1.5 font-medium w-24">單顆卡重 (ct)</th>
+                          <th className="pb-1.5 font-medium w-24">總重量 (ct)</th>
                           <th className="pb-1.5 font-medium w-28">每卡價錢 ($/ct)</th>
                           <th className="pb-1.5 font-medium text-right w-24">小計價值</th>
                           <th className="pb-1.5 w-8"></th>
@@ -795,8 +813,19 @@ export default function App() {
                             <td className="py-1.5 pr-2"><input value={st.role || ''} onChange={(e) => updateStoneRow(idx, 'role', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs" placeholder="主鑽/副鑽" /></td>
                             <td className="py-1.5 pr-2"><input type="number" min="0" value={st.qty} onChange={(e) => updateStoneRow(idx, 'qty', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
                             <td className="py-1.5 pr-2"><input type="number" step="0.001" min="0" value={st.caratEach} onChange={(e) => updateStoneRow(idx, 'caratEach', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
+                            <td className="py-1.5 pr-2">
+                              <input
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                title="預設為粒數×單顆卡重；直接輸入可手動覆寫總重量"
+                                value={st.totalCarat !== undefined && st.totalCarat !== null && st.totalCarat !== '' ? st.totalCarat : Number(((Number(st.qty) || 0) * (Number(st.caratEach) || 0)).toFixed(3))}
+                                onChange={(e) => updateStoneRow(idx, 'totalCarat', e.target.value)}
+                                className={`w-full border rounded px-2 py-1 text-xs text-right font-medium ${st.totalCarat !== undefined && st.totalCarat !== null && st.totalCarat !== '' ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-white border-stone-200 text-stone-800'}`}
+                              />
+                            </td>
                             <td className="py-1.5 pr-2"><input type="number" step="1" min="0" value={st.pricePerCt} onChange={(e) => updateStoneRow(idx, 'pricePerCt', e.target.value)} className="w-full bg-white border border-stone-200 rounded px-2 py-1 text-xs text-right" /></td>
-                            <td className="py-1.5 pr-2 text-right font-medium text-stone-800">${Math.round((Number(st.qty) || 0) * (Number(st.caratEach) || 0) * (Number(st.pricePerCt) || 0)).toLocaleString()}</td>
+                            <td className="py-1.5 pr-2 text-right font-medium text-stone-800">${Math.round(getStoneRowTotalCts(st) * (Number(st.pricePerCt) || 0)).toLocaleString()}</td>
                             <td className="py-1.5 text-right"><button onClick={() => removeStoneRow(idx)} className="text-stone-400 hover:text-rose-600 px-1">×</button></td>
                           </tr>
                         ))}
